@@ -6,6 +6,8 @@ let ( % ) f g = fun x -> f (g x)
 
 module UplinkEth = Ethernet.Make (Netif)
 module Arp = Arp.Make (UplinkEth)
+module I = Static_ipv4.Make (UplinkEth) (Arp)
+
 
 let src = Logs.Src.create "unikernel" ~doc:"Main unikernel code"
 
@@ -25,6 +27,7 @@ module Main = struct
     eth : UplinkEth.t;
     arp : Arp.t;
     ip : Ipaddr.V4.t;
+    netvm_mac : Macaddr.t;
   }
 
   type t = {
@@ -150,13 +153,23 @@ module Main = struct
       (fun () ->
         let uplink = t.uplink.eth in
         let fragments = ref [] in
-        ( UplinkEth.write uplink (UplinkEth.mac uplink) `IPv4 (fun b ->
+        (* let `IPv4 (_, l4) = packet in
+        let payload = match l4  with
+         | `TCP (_, payload) -> payload
+         | `UDP (_, payload) -> payload
+         | `ICMP (_, payload) -> payload
+        in*)
+        (* let mac = UplinkEth.mac uplink in *)
+        (* let size = Cstruct.length payload in *)
+        (* Log.warn(fun f -> f "Send to upstream: %dB from %a to %a" size Macaddr.pp mac Macaddr.pp t.uplink.netvm_mac); *)
+        ( UplinkEth.write uplink t.uplink.netvm_mac `IPv4 (fun b ->
               match Nat_packet.into_cstruct packet b with
               | Error e ->
                   Log.warn (fun f ->
-                      f "Failed to write packet: %a" Nat_packet.pp_error e);
+                      f "Failed to write packet to upstream: %a" Nat_packet.pp_error e);
                   0
               | Ok (n, frags) ->
+                  (* Cstruct.hexdump b ; *)
                   fragments := frags;
                   n)
         >|= function
@@ -167,6 +180,8 @@ module Main = struct
         Lwt_list.iter_s
           (fun f ->
             let size = Cstruct.length f in
+            (* Log.warn(fun f -> f "with fragments:"); *)
+            (* Cstruct.hexdump f ; *)
             UplinkEth.write uplink (UplinkEth.mac uplink) `IPv4 (fun b ->
                 Cstruct.blit f 0 b 0 size;
                 size)
@@ -186,12 +201,19 @@ module Main = struct
     Lwt.catch
       (fun () ->
         let fragments = ref [] in
+        (*let `IPv4 (_, l4) = packet in
+        let payload = match l4  with
+         | `TCP (_, payload) -> payload
+         | `UDP (_, payload) -> payload
+         | `ICMP (_, payload) -> payload
+        in*)
+        (* Log.warn(fun f -> f "Packet size requested to client: %d" (Cstruct.length payload)); *)
         ( Vif.Client_ethernet.write vif.Vif.ethernet (snd vif.mac) `IPv4
             (fun b ->
               match Nat_packet.into_cstruct packet b with
               | Error e ->
                   Log.warn (fun f ->
-                      f "Failed to write packet: %a" Nat_packet.pp_error e);
+                      f "Failed to write packet to client: %a" Nat_packet.pp_error e);
                   0
               | Ok (n, frags) ->
                   fragments := frags;
@@ -327,17 +349,35 @@ module Main = struct
       Mirage_nat_lru.empty ~tcp_size:1024 ~udp_size:1024 ~icmp_size:20
     in
 
+    Dao.read_network_config qubesDB >>= fun cfg ->
+    Dao.print_network_config cfg ;
+    let my_ip = cfg.Dao.ip in
+    let gateway_ip = cfg.Dao.gateway in
+
     Netif.connect "0" >>= fun net ->
     UplinkEth.connect net >>= fun eth ->
     Arp.connect eth >>= fun arp ->
-    let* cfg = Dao.read_network_config qubesDB in
+    Arp.add_ip arp my_ip >>= fun () ->
+    let cidr = Ipaddr.V4.Prefix.make 0 my_ip in
+    I.connect ~cidr ~gateway:gateway_ip eth arp >>= fun _ip ->
+
+    let* netvm_mac =
+      Arp.query arp gateway_ip >>= function
+      | Error e ->
+          Log.err (fun f -> f "Getting MAC of our NetVM: %a" Arp.pp_error e);
+          (* This mac address is a special address used by Qubes when the device
+               is not managed by Qubes itself. This can occurs inside a service
+               AppVM (e.g. VPN) when the service creates a new interface. *)
+          Lwt.return (Macaddr.of_string_exn "fe:ff:ff:ff:ff:ff")
+      | Ok mac -> Lwt.return mac
+    in
     let clients = Clients.create cfg in
 
     let fragments_cache = Fragments.Cache.empty (256 * 1024) in
     let t =
       {
         table = nat;
-        uplink = { fragments = fragments_cache; net; eth; arp; ip = cfg.Dao.ip };
+        uplink = { fragments = fragments_cache; net; eth; arp; ip = my_ip ; netvm_mac };
         dns = (fst cfg.Dao.dns, snd cfg.Dao.dns);
         clients;
       }
