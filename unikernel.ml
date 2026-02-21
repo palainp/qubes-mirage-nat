@@ -3,6 +3,7 @@ open Qubes
 
 let ( let* ) = Lwt.bind
 let ( % ) f g = fun x -> f (g x)
+module Netif = Vif.Make (Xenstore.Make (Xen_os.Xs))
 
 module UplinkEth = Ethernet.Make (Netif)
 module Arp = Arp.Make (UplinkEth)
@@ -45,9 +46,9 @@ module Main = struct
   (* Create a vif dedicated for a new client, pass packet to the fhandler function when they arrive *)
   let add_vif t ~finalisers ({ Dao.Client_vif.domid; device_id } as client_vif) ipaddr fhandler () =
     let open Lwt.Infix in
-    let* backend = Vif.Netbackend.make ~domid ~device_id in
+    let* backend = My_vif.Netbackend.make_backend ~domid ~device_id in
     let gateway = Clients.default_gateway t.clients in
-    let* vif = Vif.make backend client_vif ~gateway ipaddr in
+    let* vif = My_vif.make backend client_vif ~gateway ipaddr in
     let* () = Clients.add_client t.clients vif in
     Finaliser.add
       ~finaliser:(fun () -> Clients.rem_client t.clients vif)
@@ -56,7 +57,7 @@ module Main = struct
 
     let listener =
       let fn () =
-        let arpv4 = Vif.Client_arp.input vif.Vif.arp in
+        let arpv4 = My_vif.Client_arp.input vif.My_vif.arp in
         let ipv4 packet =
           let cache', r =
             Nat_packet.of_ipv4_packet !fragment_cache
@@ -84,16 +85,16 @@ module Main = struct
               | `IPv4 -> ipv4 payload
               | `IPv6 -> Lwt.return_unit)
         in
-        Logs.debug (fun m -> m "%a starts to listen packets" Vif.pp vif);
-        Vif.Netbackend.listen backend ~header_size input >>= function
+        Logs.debug (fun m -> m "%a starts to listen packets" My_vif.pp vif);
+        My_vif.Netbackend.listen backend ~header_size input >>= function
         | Error err ->
             Logs.err (fun m ->
-                m "Private interface %a stopped: %a" Vif.Netbackend.pp_error err
-                  Vif.pp vif);
+                m "Private interface %a stopped: %a" My_vif.Netbackend.pp_error err
+                  My_vif.pp vif);
             Lwt.return_unit
         | Ok () ->
             Logs.debug (fun m ->
-                m "Private interface %a terminated normally" Vif.pp vif);
+                m "Private interface %a terminated normally" My_vif.pp vif);
             Lwt.return_unit
       in
       Lwt.catch fn @@ function
@@ -208,7 +209,7 @@ module Main = struct
          | `ICMP (_, payload) -> payload
         in*)
         (* Log.warn(fun f -> f "Packet size requested to client: %d" (Cstruct.length payload)); *)
-        ( Vif.Client_ethernet.write vif.Vif.ethernet (snd vif.mac) `IPv4
+        ( My_vif.Client_ethernet.write vif.My_vif.ethernet (snd vif.My_vif.mac) `IPv4
             (fun b ->
               match Nat_packet.into_cstruct packet b with
               | Error e ->
@@ -225,7 +226,7 @@ module Main = struct
         Lwt_list.iter_s
           (fun f ->
             let size = Cstruct.length f in
-            Vif.Client_ethernet.write vif.Vif.ethernet (snd vif.mac) `IPv4
+            My_vif.Client_ethernet.write vif.My_vif.ethernet (snd vif.mac) `IPv4
               (fun b ->
                 Cstruct.blit f 0 b 0 size;
                 size)
