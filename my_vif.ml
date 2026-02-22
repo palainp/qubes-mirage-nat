@@ -53,17 +53,22 @@ type t = {
 
 let make backend { Dao.Client_vif.domid; _ } ~gateway ipaddr =
   let open Lwt.Syntax in
+  Logs.info (fun m -> m "MAKE BACKEND STEP 1: startup");
   let* ethernet = Client_ethernet.connect backend in
+  Logs.info (fun m -> m "MAKE BACKEND STEP 2: ethernet connected");
   let ((my_mac, your_mac) as mac) =
     (Client_ethernet.mac ethernet, Netbackend.frontend_mac backend)
   in
-  let ((_my_ip, your_ip) as ipaddr) = (gateway, ipaddr) in
+  Logs.info (fun m -> m "MAKE BACKEND STEP 3: got mac");
+  let ((my_ip, your_ip) as ipaddr) = (gateway, ipaddr) in
   let* arp = Client_arp.connect ~my_mac your_ip ~your_mac ethernet in
+  Logs.info (fun m -> m "MAKE BACKEND STEP 4: arp connected");
   let* ip =
     Client_ip.connect
-      ~cidr:(Ipaddr.V4.Prefix.make 0 your_ip)
+      ~cidr:(Ipaddr.V4.Prefix.make 0 my_ip)
       ~gateway ethernet arp
   in
+  Logs.info (fun m -> m "MAKE BACKEND STEP 5: ip connected");
   Lwt.return { mac; ip; ethernet; arp; ipaddr; domid }
 
 let pp ppf { ipaddr = _, ip; mac = _, mac; domid; _ } =

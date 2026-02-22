@@ -45,11 +45,16 @@ module Main = struct
 
   (* Create a vif dedicated for a new client, pass packet to the fhandler function when they arrive *)
   let add_vif t ~finalisers ({ Dao.Client_vif.domid; device_id } as client_vif) ipaddr fhandler () =
+    Log.info (fun m -> m "ADD_VIF STEP 1: will add a new client interface");
     let open Lwt.Infix in
     let* backend = My_vif.Netbackend.make_backend ~domid ~device_id in
+    Log.info (fun m -> m "ADD_VIF STEP 2: backend created");
     let gateway = Clients.default_gateway t.clients in
+    Log.info (fun m -> m "ADD_VIF STEP 2b: got gateway");
     let* vif = My_vif.make backend client_vif ~gateway ipaddr in
+    Log.info (fun m -> m "ADD_VIF STEP 3: vif created");
     let* () = Clients.add_client t.clients vif in
+    Log.info (fun m -> m "ADD_VIF STEP 4: client added");
     Finaliser.add
       ~finaliser:(fun () -> Clients.rem_client t.clients vif)
       finalisers;
@@ -57,6 +62,7 @@ module Main = struct
 
     let listener =
       let fn () =
+        Log.info (fun m -> m "ADD_VIF STEP 5: fn started");
         let arpv4 = My_vif.Client_arp.input vif.My_vif.arp in
         let ipv4 packet =
           let cache', r =
@@ -85,7 +91,11 @@ module Main = struct
               | `IPv4 -> ipv4 payload
               | `IPv6 -> Lwt.return_unit)
         in
-        Logs.debug (fun m -> m "%a starts to listen packets" My_vif.pp vif);
+        Log.info (fun m -> 
+          m "About to call listen on backend for domid=%d evtchn=%d" 
+          domid 
+          (Xen_os.Eventchn.to_int backend.t.evtchn));
+        Log.debug (fun m -> m "%a starts to listen packets" My_vif.pp vif);
         My_vif.Netbackend.listen backend ~header_size input >>= function
         | Error err ->
             Logs.err (fun m ->
@@ -93,7 +103,7 @@ module Main = struct
                   My_vif.pp vif);
             Lwt.return_unit
         | Ok () ->
-            Logs.debug (fun m ->
+            Log.debug (fun m ->
                 m "Private interface %a terminated normally" My_vif.pp vif);
             Lwt.return_unit
       in
@@ -102,7 +112,9 @@ module Main = struct
       | exn -> Lwt.fail exn
     in
     Finaliser.add ~finaliser:(fun () -> Lwt.cancel listener) finalisers;
+    Log.info (fun m -> m "About to launch listener in async for domid=%d" domid);
     Lwt.async (fun () -> listener);
+    Log.info (fun m -> m "Listener launched for domid=%d" domid);
     Lwt.return finalisers
 
   (* Handles the connexion with a new client *)
@@ -150,6 +162,7 @@ module Main = struct
   (* Actual NAT code *)
   (* Write a Nat_packet to the uplink interface *)
   let to_upstream t packet =
+    Log.debug(fun f -> f "I will send a packet to netvm");
     Lwt.catch
       (fun () ->
         let uplink = t.uplink.eth in
@@ -199,6 +212,7 @@ module Main = struct
 
   (* Write a Nat_packet to the vif interface *)
   let to_client vif packet =
+    Log.debug(fun f -> f "I will send a packet to a client");
     Lwt.catch
       (fun () ->
         let fragments = ref [] in
@@ -272,6 +286,7 @@ module Main = struct
 
   (* clients packets to upstream *)
   let handle_private t packet =
+    Log.debug(fun f -> f "I wgot a packet from a client");
     let _ = Qubes.Misc.check_memory ~fraction:20 () in
     (* TODO: do something when Memory_critical is returned *)
     match Mirage_nat_lru.translate t.table packet with
@@ -285,6 +300,7 @@ module Main = struct
 
   (* uplink packets uplink to the destination client *)
   let handle_uplink t packet =
+    Log.debug(fun f -> f "I got a packet from netvm");
     let _ = Qubes.Misc.check_memory ~fraction:20 () in
     match translate t packet with
     | Some frame -> (
@@ -306,6 +322,7 @@ module Main = struct
   let uplink_loop t =
     Netif.listen t.uplink.net ~header_size:Ethernet.Packet.sizeof_ethernet
       (fun frame ->
+        Log.debug(fun f -> f "got a frame in uplink_loop");
         let now = Mirage_mtime.elapsed_ns () in
         (* Handle one Ethernet frame from NetVM *)
         UplinkEth.input t.uplink.eth ~arpv4:(Arp.input t.uplink.arp)
@@ -362,6 +379,7 @@ module Main = struct
     let cidr = Ipaddr.V4.Prefix.make 0 my_ip in
     I.connect ~cidr ~gateway:gateway_ip eth arp >>= fun _ip ->
 
+(*
     let* netvm_mac =
       Arp.query arp gateway_ip >>= function
       | Error e ->
@@ -372,6 +390,8 @@ module Main = struct
           Lwt.return (Macaddr.of_string_exn "fe:ff:ff:ff:ff:ff")
       | Ok mac -> Lwt.return mac
     in
+*)
+    let netvm_mac = Macaddr.of_string_exn "fe:ff:ff:ff:ff:ff" in
     let clients = Clients.create cfg in
 
     let fragments_cache = Fragments.Cache.empty (256 * 1024) in
@@ -384,6 +404,7 @@ module Main = struct
       }
     in
 
+    Log.debug(fun f -> f "startup done, will wait packets now");
     (* Run until something fails or we get a shutdown request. *)
     let* () =
       Lwt.pick
