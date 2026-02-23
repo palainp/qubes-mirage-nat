@@ -1,4 +1,4 @@
-module Netbackend = Vif.Make (Xenstore.Make (Xen_os.Xs))
+module Make (Netbackend: Mirage_net.S) = struct
 
 (* NOTE(dinosaure): [Backend] comes from [mirage-net-xen]
 
@@ -73,3 +73,5 @@ let make backend { Dao.Client_vif.domid; _ } ~gateway ipaddr =
 
 let pp ppf { ipaddr = _, ip; mac = _, mac; domid; _ } =
   Fmt.pf ppf "dom%d:%a[%a]" domid Ipaddr.V4.pp ip Macaddr.pp mac
+
+end
