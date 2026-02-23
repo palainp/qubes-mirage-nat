@@ -8,6 +8,15 @@ let src =
 
 module Log = (val Logs.src_log src : Logs.LOG)
 
+
+module Make (My_vif : sig
+  type t
+  val pp : t Fmt.t
+  val ipaddr : t -> Ipaddr.V4.t * Ipaddr.V4.t
+  val mac : t -> Macaddr.t * Macaddr.t
+end) = struct
+
+
 type t = {
   mutable vif_of_ip : My_vif.t Ipaddr.V4.Map.t;
   update : unit Lwt_condition.t; (* Fires when [iface_of_ip] changes. *)
@@ -25,7 +34,7 @@ let create config =
 let default_gateway t = t.default_gateway
 
 let add_client t vif =
-  let _, ip = vif.My_vif.ipaddr in
+  let _, ip = My_vif.ipaddr vif in
   let rec go () =
     match Ipaddr.V4.Map.find_opt ip t.vif_of_ip with
     | Some old ->
@@ -43,7 +52,7 @@ let add_client t vif =
   go ()
 
 let rem_client t vif =
-  let _, ip = vif.My_vif.ipaddr in
+  let _, ip = My_vif.ipaddr vif in
   assert (Ipaddr.V4.Map.mem ip t.vif_of_ip);
   t.vif_of_ip <- Ipaddr.V4.Map.remove ip t.vif_of_ip;
   Lwt_condition.broadcast t.update ()
@@ -61,22 +70,24 @@ let classify t ip =
         | None -> `External ip)
 
 let resolve t : host -> Ipaddr.t = function
-  | `Client vif -> Ipaddr.V4 (snd vif.My_vif.ipaddr)
+  | `Client vif -> Ipaddr.V4 (snd (My_vif.ipaddr vif))
   | `Firewall -> Ipaddr.V4 t.default_gateway
   | `External addr -> addr
 
 module ARP = struct
   type arp = { net : t; vif : My_vif.t }
 
+  let get_mac vif = fst (My_vif.mac vif)
+
   let lookup t ip =
-    if ip = t.net.default_gateway then Some (fst t.vif.My_vif.mac)
+    if ip = t.net.default_gateway then Some (get_mac t.vif)
     else if (Ipaddr.V4.to_octets ip).[3] = '\x01' then (
       Log.info (fun f ->
           f
             "Request for %a is invalid, but pretending it's me (see Qubes \
              issue #5022)"
             Ipaddr.V4.pp ip);
-      Some (fst t.vif.My_vif.mac))
+      Some (get_mac t.vif))
     else None
   (* We're now treating client networks as point-to-point links,
      so we no longer respond on behalf of other clients. *)
@@ -93,7 +104,7 @@ module ARP = struct
     let pf (f : ?header:string -> ?tags:_ -> _) fmt =
       f ("who-has %a? " ^^ fmt) Ipaddr.V4.pp req_ipv4
     in
-    if req_ipv4 = snd t.vif.My_vif.ipaddr then (
+    if req_ipv4 = snd (My_vif.ipaddr t.vif) then (
       Log.info (fun f -> pf f "ignoring request for client's own IP");
       None)
     else
@@ -143,4 +154,5 @@ module ARP = struct
     | Arp_packet.Reply ->
         input_gratuitous t arp;
         None
+end
 end

@@ -10,6 +10,7 @@ module Arp = Arp.Make (UplinkEth)
 module I = Static_ipv4.Make (UplinkEth) (Arp)
 
 module My_vif = My_vif.Make (Vif)
+module Clients = Clients.Make(My_vif)
 
 let src = Logs.Src.create "unikernel" ~doc:"Main unikernel code"
 
@@ -25,7 +26,7 @@ module Main = struct
 
   type uplink = {
     mutable fragments : Fragments.Cache.t;
-    net : Netif.t;
+    net : Vif.t;
     eth : UplinkEth.t;
     arp : Arp.t;
     ip : Ipaddr.V4.t;
@@ -321,7 +322,7 @@ module Main = struct
 
   (* wait for uplink packets and put them into [t.oc] *)
   let uplink_loop t =
-    Netif.listen t.uplink.net ~header_size:Ethernet.Packet.sizeof_ethernet
+    Vif.listen t.uplink.net ~header_size:Ethernet.Packet.sizeof_ethernet
       (fun frame ->
         Log.debug(fun f -> f "got a frame in uplink_loop");
         let now = Mirage_mtime.elapsed_ns () in
@@ -342,7 +343,7 @@ module Main = struct
             | Ok (Some packet) -> handle_uplink t packet)
           ~ipv6:(fun _ip -> Lwt.return_unit)
           frame)
-    >|= or_raise "Uplink listen loop" Netif.pp_error
+    >|= or_raise "Uplink listen loop" Vif.pp_error
 
 
   (* Main unikernel entry point (called from auto-generated main.ml). *)
@@ -373,7 +374,7 @@ module Main = struct
     let my_ip = cfg.Dao.ip in
     let gateway_ip = cfg.Dao.gateway in
 
-    Netif.connect "0" >>= fun net ->
+    Vif.connect "0" >>= fun net ->
     UplinkEth.connect net >>= fun eth ->
     Arp.connect eth >>= fun arp ->
     Arp.add_ip arp my_ip >>= fun () ->
