@@ -3,7 +3,7 @@ open Qubes
 
 let ( let* ) = Lwt.bind
 let ( % ) f g = fun x -> f (g x)
-module Vif = Vif.Make (Xenstore.Make (Xen_os.Xs))
+module Vif = Netif.Make (Xenstore.Make (Xen_os.Xs))
 
 module UplinkEth = Ethernet.Make (Vif)
 module Arp = Arp.Make (UplinkEth)
@@ -94,9 +94,8 @@ module Main = struct
               | `IPv6 -> Lwt.return_unit)
         in
         Log.info (fun m -> 
-          m "About to call listen on backend for domid=%d evtchn=%d" 
-          domid 
-          (Xen_os.Eventchn.to_int backend.t.evtchn));
+          m "About to call listen on backend for domid=%d"
+          domid );
         Log.debug (fun m -> m "%a starts to listen packets" My_vif.pp vif);
         Vif.listen backend ~header_size input >>= function
         | Error err ->
